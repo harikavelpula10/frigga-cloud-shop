@@ -1,92 +1,215 @@
-import { useState } from "react";
+import { useEffect, useState } from 'react';
+import api from './api';
+import AuthForm from './AuthForm';
+import './App.css';
 
-const products = [
-  { id: 1, name: "T-shirt", price: 499, emoji: "👕" },
-  { id: 2, name: "Shoes", price: 1299, emoji: "👟" },
-  { id: 3, name: "Backpack", price: 899, emoji: "🎒" },
-  { id: 4, name: "Watch", price: 1599, emoji: "⌚" },
-];
-
-export default function App() {
+function App() {
+  const [products, setProducts] = useState([]);
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [cart, setCart] = useState([]);
+  const [showAuth, setShowAuth] = useState(false);
+  const [address, setAddress] = useState('');
+  const [placing, setPlacing] = useState(false);
+  const [orderMsg, setOrderMsg] = useState({ type: '', text: '' });
+  const [user, setUser] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('user'));
+    } catch {
+      return null;
+    }
+  });
 
-  function addToCart(product) {
-    setCart((currentCart) => [...currentCart, product]);
-  }
+  const loadProducts = () => {
+    setLoading(true);
+    api
+      .get('/products', { params: { search } })
+      .then((res) => {
+        setProducts(res.data);
+        setError('');
+      })
+      .catch(() => setError('Could not load products'))
+      .finally(() => setLoading(false));
+  };
 
-  const total = cart.reduce((sum, item) => sum + item.price, 0);
+  useEffect(() => {
+    loadProducts();
+  }, [search]);
+
+  const handleAuth = (data) => {
+    localStorage.setItem('token', data.token);
+    localStorage.setItem('user', JSON.stringify(data.user));
+    setUser(data.user);
+    setShowAuth(false);
+    setOrderMsg({ type: '', text: '' });
+  };
+
+  const logout = () => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    setUser(null);
+  };
+
+  const addToCart = (product) => {
+    setOrderMsg({ type: '', text: '' });
+    setCart((prev) => {
+      const found = prev.find((i) => i._id === product._id);
+      if (found) {
+        if (found.quantity >= product.stock) return prev;
+        return prev.map((i) =>
+          i._id === product._id ? { ...i, quantity: i.quantity + 1 } : i
+        );
+      }
+      return [...prev, { ...product, quantity: 1 }];
+    });
+  };
+
+  const changeQty = (id, delta) => {
+    setCart((prev) =>
+      prev
+        .map((i) =>
+          i._id === id
+            ? { ...i, quantity: Math.min(i.stock, i.quantity + delta) }
+            : i
+        )
+        .filter((i) => i.quantity > 0)
+    );
+  };
+
+  const total = cart.reduce((sum, i) => sum + i.price * i.quantity, 0);
+
+  const placeOrder = async () => {
+    setOrderMsg({ type: '', text: '' });
+    if (!user) {
+      setShowAuth(true);
+      setOrderMsg({ type: 'error', text: 'Please login to place an order' });
+      return;
+    }
+    if (!address.trim()) {
+      setOrderMsg({ type: 'error', text: 'Please enter your address' });
+      return;
+    }
+    setPlacing(true);
+    try {
+      const items = cart.map((i) => ({ product: i._id, quantity: i.quantity }));
+      const res = await api.post('/orders', { items, address });
+      setOrderMsg({
+        type: 'success',
+        text: `Order placed! Total: ₹${res.data.total}`,
+      });
+      setCart([]);
+      setAddress('');
+      loadProducts();
+    } catch (err) {
+      setOrderMsg({
+        type: 'error',
+        text: err.response?.data?.message || 'Could not place order',
+      });
+    } finally {
+      setPlacing(false);
+    }
+  };
 
   return (
-    <main style={styles.page}>
-      <header style={styles.header}>
-        <h1>🛍️ My Shop</h1>
-        <div>Cart: {cart.length} items</div>
-      </header>
-
-      <h2>Products</h2>
-
-      <section style={styles.products}>
-        {products.map((product) => (
-          <article key={product.id} style={styles.card}>
-            <div style={styles.emoji}>{product.emoji}</div>
-            <h3>{product.name}</h3>
-            <p>₹{product.price}</p>
-            <button onClick={() => addToCart(product)}>Add to cart</button>
-          </article>
-        ))}
-      </section>
-
-      <section style={styles.cart}>
-        <h2>Your cart</h2>
-        {cart.length === 0 ? (
-          <p>Your cart is empty.</p>
+    <div className="container">
+      <div className="header">
+        <h1>Frigga Shop</h1>
+        {user ? (
+          <div>
+            Hi, {user.name}{' '}
+            <button className="btn" onClick={logout}>
+              Logout
+            </button>
+          </div>
         ) : (
-          <>
-            {cart.map((item, index) => (
-              <p key={`${item.id}-${index}`}>
-                {item.name} — ₹{item.price}
-              </p>
-            ))}
-            <strong>Total: ₹{total}</strong>
-          </>
+          <button className="btn" onClick={() => setShowAuth(true)}>
+            Login / Register
+          </button>
         )}
-      </section>
-    </main>
+      </div>
+
+      {showAuth && !user && (
+        <div>
+          <AuthForm onSuccess={handleAuth} />
+          <p className="link" onClick={() => setShowAuth(false)}>
+            Cancel
+          </p>
+        </div>
+      )}
+
+      <div className="layout">
+        <div className="main">
+          <input
+            className="search"
+            placeholder="Search products..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {loading && <p>Loading...</p>}
+          {error && <p className="error">{error}</p>}
+          <div className="grid">
+            {products.map((p) => (
+              <div className="card" key={p._id}>
+                <img src={p.image} alt={p.name} />
+                <h3>{p.name}</h3>
+                <p>₹{p.price}</p>
+                <small>
+                  {p.stock > 0 ? `${p.stock} in stock` : 'Out of stock'}
+                </small>
+                <button
+                  className="btn"
+                  disabled={p.stock === 0}
+                  onClick={() => addToCart(p)}
+                >
+                  Add to cart
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="cart">
+          <h2>Your Cart</h2>
+          {cart.length === 0 && <p>Your cart is empty.</p>}
+          {cart.map((i) => (
+            <div className="cart-item" key={i._id}>
+              <span>{i.name}</span>
+              <div>
+                <button onClick={() => changeQty(i._id, -1)}>-</button>
+                <b> {i.quantity} </b>
+                <button onClick={() => changeQty(i._id, 1)}>+</button>
+              </div>
+              <span>₹{i.price * i.quantity}</span>
+            </div>
+          ))}
+          {cart.length > 0 && (
+            <>
+              <h3>Total: ₹{total}</h3>
+              <textarea
+                className="address"
+                placeholder="Delivery address"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+              />
+              <button
+                className="btn"
+                onClick={placeOrder}
+                disabled={placing}
+              >
+                {placing ? 'Placing...' : 'Place Order'}
+              </button>
+            </>
+          )}
+          {orderMsg.text && (
+            <p className={orderMsg.type === 'error' ? 'error' : 'success'}>
+              {orderMsg.text}
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
-const styles = {
-  page: {
-    maxWidth: "900px",
-    margin: "30px auto",
-    padding: "20px",
-    fontFamily: "Arial, sans-serif",
-    color: "#222",
-  },
-  header: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-    background: "#f2f2f2",
-    padding: "12px 20px",
-    borderRadius: "10px",
-  },
-  products: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-    gap: "16px",
-  },
-  card: {
-    padding: "18px",
-    border: "1px solid #ddd",
-    borderRadius: "10px",
-    textAlign: "center",
-  },
-  emoji: { fontSize: "48px" },
-  cart: {
-    marginTop: "28px",
-    padding: "18px",
-    background: "#f7f7f7",
-    borderRadius: "10px",
-  },
-};
+export default App;
